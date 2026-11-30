@@ -483,6 +483,10 @@ class AnthropicLLMClient(LLMClient):
         or_model = _ANTHROPIC_TO_OPENROUTER.get(self.model, f"anthropic/{self.model}")
         if not hasattr(self._local, "or_client"):
             self._local.or_client = self._build_openrouter_client()
+        # The direct Anthropic path disables thinking for Haiku (see _call_anthropic). Through OpenRouter Haiku 5.5 reasons
+        # by default and on harder messages the reasoning eats the whole max_tokens budget -> finish_reason="length" and an
+        # EMPTY answer (JSON parse fails -> the caller drops to the weaker last-resort model). Mirror the direct path.
+        extra: dict = {"extra_body": {"reasoning": {"enabled": False}}} if "haiku" in self.model else {}
         resp = self._local.or_client.chat.completions.create(
             model=or_model,
             messages=[
@@ -491,6 +495,7 @@ class AnthropicLLMClient(LLMClient):
             ],
             max_tokens=max_tokens,
             temperature=temperature,
+            **extra,
         )
         text = resp.choices[0].message.content or ""
         usage_obj = getattr(resp, "usage", None)
