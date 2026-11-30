@@ -1,8 +1,7 @@
-﻿--
+--
 -- PostgreSQL database dump
 --
 
-\restrict J1YSmLmprZoIH6uHUP9B7ChusYGZX4xKbl8eJLXgbab7wH0k0kXTNAqeudnDLLi
 
 -- Dumped from database version 15.19 (Debian 15.19-1.pgdg13+2)
 -- Dumped by pg_dump version 15.19 (Debian 15.19-1.pgdg13+2)
@@ -53,7 +52,9 @@ CREATE TABLE public.client_ready_leads (
     traffic_source jsonb,
     pricing_model jsonb,
     card_notified_at timestamp with time zone,
-    is_merchant boolean
+    is_merchant boolean,
+    certainty text,
+    gate_uncertainty_reason text
 );
 
 
@@ -123,7 +124,9 @@ CREATE TABLE public.classified_messages_dirty (
     pricing_model jsonb,
     traffic_notified_at timestamp with time zone,
     traffic_sent_at timestamp with time zone,
-    is_merchant boolean
+    is_merchant boolean,
+    certainty text,
+    gate_uncertainty_reason text
 );
 
 
@@ -139,6 +142,44 @@ COMMENT ON COLUMN public.classified_messages_dirty.traffic_notified_at IS 'When 
 --
 
 COMMENT ON COLUMN public.classified_messages_dirty.traffic_sent_at IS 'When the row was actually delivered to its traffic feed (migration 031). NULL with traffic_notified_at set = handled without a send (duplicate suppressed or skipped by the backfill policy).';
+
+
+--
+-- Name: messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.messages (
+    id integer NOT NULL,
+    message_id bigint,
+    export_date timestamp without time zone,
+    reply_to_msg_id bigint,
+    top_msg_id bigint,
+    text text,
+    date timestamp without time zone,
+    media_path text,
+    media_type text,
+    group_id bigint,
+    user_id bigint,
+    topic_id bigint,
+    is_post boolean
+);
+
+
+--
+-- Name: users; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.users (
+    id integer NOT NULL,
+    user_id bigint,
+    username text,
+    first_name text,
+    last_name text,
+    phone text,
+    message_count integer,
+    bio text,
+    bio_fetched_at timestamp with time zone
+);
 
 
 --
@@ -229,6 +270,26 @@ CREATE TABLE public.geo_unknown_values (
 
 
 --
+-- Name: messages_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.messages_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: messages_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.messages_id_seq OWNED BY public.messages.id;
+
+
+--
 -- Name: payment_geo_map; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -251,6 +312,26 @@ CREATE TABLE public.payment_unknown_values (
 
 
 --
+-- Name: users_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.users_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: users_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.users_id_seq OWNED BY public.users.id;
+
+
+--
 -- Name: classified_messages_dirty id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -262,6 +343,20 @@ ALTER TABLE ONLY public.classified_messages_dirty ALTER COLUMN id SET DEFAULT ne
 --
 
 ALTER TABLE ONLY public.client_ready_leads ALTER COLUMN id SET DEFAULT nextval('public.client_ready_leads_id_seq'::regclass);
+
+
+--
+-- Name: messages id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.messages ALTER COLUMN id SET DEFAULT nextval('public.messages_id_seq'::regclass);
+
+
+--
+-- Name: users id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_id_seq'::regclass);
 
 
 --
@@ -329,6 +424,14 @@ ALTER TABLE ONLY public.geo_unknown_values
 
 
 --
+-- Name: messages messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.messages
+    ADD CONSTRAINT messages_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: payment_geo_map payment_geo_map_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -345,6 +448,14 @@ ALTER TABLE ONLY public.payment_options
 
 
 --
+-- Name: messages unique_msg_in_group; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.messages
+    ADD CONSTRAINT unique_msg_in_group UNIQUE (group_id, message_id);
+
+
+--
 -- Name: classified_messages_dirty uq_group_message_leadtype; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -358,6 +469,22 @@ ALTER TABLE ONLY public.classified_messages_dirty
 
 ALTER TABLE ONLY public.payment_unknown_values
     ADD CONSTRAINT uq_payment_unknown UNIQUE (raw_value, message_id);
+
+
+--
+-- Name: users users_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: users users_user_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_user_id_key UNIQUE (user_id);
 
 
 --
@@ -389,6 +516,62 @@ CREATE INDEX ix_cmd_traffic_sent ON public.classified_messages_dirty USING btree
 
 
 --
+-- Name: ix_messages_date_brin; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_messages_date_brin ON public.messages USING brin (date);
+
+
+--
+-- Name: ix_messages_export_date_brin; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_messages_export_date_brin ON public.messages USING brin (export_date);
+
+
+--
+-- Name: ix_messages_group_date; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_messages_group_date ON public.messages USING btree (group_id, date);
+
+
+--
+-- Name: ix_messages_group_topic_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_messages_group_topic_id ON public.messages USING btree (group_id, topic_id);
+
+
+--
+-- Name: ix_messages_group_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_messages_group_user_id ON public.messages USING btree (group_id, user_id);
+
+
+--
+-- Name: ix_messages_topic_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_messages_topic_id ON public.messages USING btree (topic_id);
+
+
+--
+-- Name: ix_messages_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_messages_user_id ON public.messages USING btree (user_id);
+
+
+--
+-- Name: ix_news_weekly_lookup; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_news_weekly_lookup ON public.classified_messages_dirty USING btree (lead_type, manual_approval, "timestamp");
+
+
+--
 -- Name: ix_payment_options_local; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -400,6 +583,20 @@ CREATE INDEX ix_payment_options_local ON public.payment_options USING btree (is_
 --
 
 CREATE INDEX ix_payment_options_parent ON public.payment_options USING btree (parent_token);
+
+
+--
+-- Name: ix_users_bio_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_users_bio_pending ON public.users USING btree (message_count DESC) WHERE (bio_fetched_at IS NULL);
+
+
+--
+-- Name: ix_users_message_count; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_users_message_count ON public.users USING btree (message_count);
 
 
 --
@@ -554,5 +751,4 @@ ALTER TABLE ONLY public.payment_options
 -- PostgreSQL database dump complete
 --
 
-\unrestrict J1YSmLmprZoIH6uHUP9B7ChusYGZX4xKbl8eJLXgbab7wH0k0kXTNAqeudnDLLi
 
