@@ -27,6 +27,7 @@
 | 12 | Пути в `run_traffic_glossary.py:67`, `run_traffic_inference.py:49`, `run_provider_inference.py:189` | Дефолты указывают на `Traffic_classifier/...` и `PSP_provider_glossary_builder` (опечатка), runtime читает `Traffic_glossary_builder/data/...` и `PSP_providers_glossary_builder/data/...` | Скрипты без явного `--db` пишут не туда, где читает runtime |
 | 13 | `run_stage1b_crypto_buyers.py` | Дефолт `data/output/glossary.db` и `--replace` по умолчанию | Запуск без `--db` стирает `intent_glossary` buyer'а |
 | 14 | `crypto_buyer_classifier` | Ждёт `data/output/crypto_glossary/glossary_primary_sense_only.json`, папки `crypto_glossary` нет | Зависит от окружения, см. вопрос 5 ниже |
+| 15 | Resolver расхождений traffic gate (`claude-sonnet-5-5`) через OpenRouter-fallback в [glossary_builder/llm.py](../glossary_builder/llm.py) (2026-12-01) | Отключение reasoning работает только для Haiku; у Sonnet при `max_tokens=400` JSON обрезается | `gate_api_error` → лид помечается `UNCERTAIN` вместо решения resolver'а. Найдено при eval; не исправлено, воспроизведено на локальной машине (там прямой Anthropic API отдаёт 400) |
 
 ---
 
@@ -47,6 +48,9 @@
 | 9 | Какая из двух функций на `banned_usernames` (`notify_banned_username_added` или `notify_banned_usernames_changed`) шлёт NOTIFY в канал `banned_usernames_changed`? Тела `notify_*` в дамп не входят | Понимание работы кеша бан-листа в реальном времени | [05](05-database-schema.md) |
 | 10 | Содержит ли `OPENAI_API_KEY` в проде ключ OpenRouter? RAG-эмбеддинги (`perplexity/pplx-embed-v1-0.6b`) идут на OpenRouter с этим ключом | Иначе RAG buyer не стартует | [04](04-llm-classification.md), [05](05-database-schema.md) |
 | 11 | Дата дампа `pg_schema.sql`: в заголовке файла нет даты и флага `--schema-only`; утверждение «снят 2026-11-30» по файлу не проверить | Актуальность описания схемы | [05](05-database-schema.md) |
+| 12 | Traffic codebook v1: как считать «смесь трафика и платёжных услуг» (T21) — `UNCERTAIN` или лид по главной услуге? Ждём ответ Антона | От этого зависят строки вроде «Tsukio: media buying + OTC/crypto settlements» | [04](04-llm-classification.md) |
+| 13 | Traffic codebook v1: агентства «high-risk media buying» без названной ниши (T3 против T1), например ANAXEO | Спорная граница фильтра вертикали | [04](04-llm-classification.md) |
+| 14 | Traffic codebook v1: правила T3 и T17 помечены флагом W (Антон не подтвердил окончательно); нумерация правил не согласована с skills `tellsign-payment-leads` и `tellsign-traffic-leads` | Единые id правил в `judge_reason` | [04](04-llm-classification.md) |
 
 ---
 

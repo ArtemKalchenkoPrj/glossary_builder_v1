@@ -277,6 +277,24 @@ TRAFFIC_LEAD / MISTAKE, `judge_reason`.
 - Модель: `TRAFFIC_JUDGE_MODEL`
 - Ошибка judge → verdict берётся из `lead_type` extractor'а (`judge_reason="[judge_error: using extractor result]"`). `REVIEW` в traffic нет.
 
+**Judge `codebook_v1`** (опционально, `TRAFFIC_JUDGE_PROMPT=codebook_v1`, по умолчанию `legacy`; любое другое значение → `legacy`;
+откат: убрать переменную). Промпт и список правил генерируются из единого источника
+[traffic_codebook.py](../Traffic_glossary_builder/traffic_codebook.py) (`RULES`, 24 правила T1–T24; CLI
+`python -m Traffic_glossary_builder.traffic_codebook prompt|extractor|csv|md`). Функция `_run_judge_codebook()` в
+[traffic_classifier.py](../Traffic_glossary_builder/traffic_classifier.py).
+- Ответ судьи: `SELLER` / `BUYER` / `UNCERTAIN` / `NOT_LEAD`, `role`, `uncertainty_reason`, `rules[]` (только решающие id), `reason`.
+  `judge_reason` хранится как `[tb1] T4, T1: reason`.
+- Семантика: `NOT_LEAD` → `MISTAKE`, финальный (resolver его не оживляет). Сторона берётся у судьи. `UNCERTAIN` → лид остаётся с
+  `certainty=UNCERTAIN` и `gate_uncertainty_reason`. `SELLER`/`BUYER` → дальше работает gate как раньше.
+- Модель: `TRAFFIC_JUDGE_ANTHROPIC_MODEL` (опционально, при сбое → `TRAFFIC_JUDGE_MODEL` через OpenRouter), `max_tokens=400`.
+- Ключевые правила (решения Антона от 28.11): T1 медиабаинг — профессия, а не сторона; T3 фильтр вертикали (iGaming и forex, nutra/e-com/B2B/фриланс — не лид);
+  T10 клоакинг и инфраструктура, T11 базы данных — не лиды; T17 голый бренд или «ищем партнёров, гемблинг» без объекта — не лид;
+  T21 смесь трафика с аккаунтами/базами/платежами → `UNCERTAIN`.
+- Eval: [tools/traffic_eval/run_eval.py](../tools/traffic_eval/run_eval.py) — вызывает боевую функцию, кэширует Stage1/extractor/gate по тексту,
+  сравнивает варианты судьи. Эталон `gold_v2` (260 строк) лежит в `impovements/` (в git не входит).
+- Результат на `gold_v2` (260 строк): совпало с эталоном 227 против 196 у `legacy`; мусор прошёл как CERTAIN 5 против 24;
+  потеряно настоящих лидов 12 против 8. Остаются ошибки стороны на случаях из П4 Антона и жёсткий T11 на «#selling … traffic».
+
 **Verdict alignment check:** `lead_type` extractor'а должен соответствовать verdict judge'а
 (`traffic_provider` ↔ `TRAFFIC_PROVIDER`, `seeking_traffic` ↔ `TRAFFIC_LEAD`). При расхождении (в том числе когда judge вернул `MISTAKE`):
 - gate выключен → `is_lead=False`, `verdict=MISTAKE`
@@ -465,6 +483,8 @@ TRAFFIC_STAGE1_MODEL=
 TRAFFIC_EXTRACTOR_MODEL=
 TRAFFIC_EXTRACTOR_ANTHROPIC_MODEL=            # Haiku-extractor через Anthropic; при сбое -> TRAFFIC_EXTRACTOR_MODEL
 TRAFFIC_JUDGE_MODEL=
+TRAFFIC_JUDGE_PROMPT=legacy                   # legacy | codebook_v1 (судья из traffic_codebook.py)
+TRAFFIC_JUDGE_ANTHROPIC_MODEL=                # опционально для codebook_v1 (нужен ANTHROPIC_API_KEY)
 TRAFFIC_TYPE_MODE=off                         # off | shadow | enforce (БД/инфра не лиды), см. раздел Traffic
 TRAFFIC_GATE_ENABLED=                         # certainty gate (off по умолчанию)
 TRAFFIC_GATE_MODEL=claude-haiku-5-5

@@ -78,7 +78,8 @@ Extractor: structured fields + traffic_source, pricing_model, `traffic_type` (li
 Judge: TRAFFIC_PROVIDER / TRAFFIC_LEAD / MISTAKE
 DB target: `classified_messages_dirty` (pipeline="traffic")
 Optional (env, off by default): `TRAFFIC_TYPE_MODE=off|shadow|enforce` — enforce: messages offering only a database /
-only infra are not leads (MISTAKE, judge skipped); `TRAFFIC_GATE_ENABLED` (certainty gate), `TRAFFIC_MERCHANT_GATE_ENABLED`.
+only infra are not leads (MISTAKE, judge skipped); `TRAFFIC_GATE_ENABLED` (certainty gate), `TRAFFIC_MERCHANT_GATE_ENABLED`;
+`TRAFFIC_JUDGE_PROMPT=legacy|codebook_v1` (codebook judge from `traffic_codebook.py`, rules T1–T24, `judge_reason="[tb1] T4, T1: ..."`).
 See [docs/04](docs/04-llm-classification.md).
 
 ### 4. Crypto Cards — `Crypto_cards_glossary_builder/`
