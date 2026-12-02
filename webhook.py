@@ -452,6 +452,8 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(f"No judge for BUYER_PROMPT_VERSION={buyer_prompt_version!r}, available: {list(JUDGE_PROMPTS_BY_VERSION)}")
     _state.judge_system = JUDGE_PROMPTS_BY_VERSION[buyer_prompt_version]
     logger.info("[startup] judge_version=%s (len=%d)", buyer_prompt_version, len(_state.judge_system))
+    from glossary_builder.single_classifier import buyer_judge_prompt
+    logger.info("[startup] BUYER_JUDGE_PROMPT=%s (legacy = prompt above; codebook_v1 = glossary_builder/buyer_codebook.py)", buyer_judge_prompt())
 
     # ── Buyer stage1 + certainty gate (Anthropic haiku) ──────────────────
     buyer_stage1_model = os.getenv("BUYER_STAGE1_MODEL", "claude-haiku-5-5")

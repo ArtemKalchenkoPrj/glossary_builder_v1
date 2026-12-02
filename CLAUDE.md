@@ -49,7 +49,8 @@ Message JSON
 Classifier: `glossary_builder/single_classifier.py`
 Keyword filter: `intent_filter.py` (SQLite `glossary.db` + hardcoded intent signals)
 Extractor: `glossary_builder/lead_extraction.py` (glossary-injected RAG, few-shot)
-Judge: built into `single_classifier.py` (REAL_LEAD / MISTAKE)
+Judge: built into `single_classifier.py` (REAL_LEAD / MISTAKE); optional `BUYER_JUDGE_PROMPT=codebook_v1` (default `legacy`) = judge
+generated from `glossary_builder/buyer_codebook.py` (rules B1–B26, `judge_reason="[bb1] B23, B1: ..."`); gate is unchanged. See [docs/04](docs/04-llm-classification.md)
 Config: `glossary_builder/lead_prompt_versions.py`, version from env `BUYER_PROMPT_VERSION` (code default `bp-v4`; prod value is in `.env`)
 DB target: `classified_messages_dirty` (pipeline="buyer"), always written (leads and non-leads)
 
@@ -120,10 +121,13 @@ normalize → LLM resolve unknowns → expand regions → infer geo from payment
 
 Optional (provider pipeline, off by default): `ANTHROPIC_API_KEY` + `PROVIDER_STAGE1_ANTHROPIC_MODEL` /
 `PROVIDER_EXTRACTOR_ANTHROPIC_MODEL` / `PROVIDER_JUDGE_ANTHROPIC_MODEL` (Haiku via Anthropic API with OpenRouter fallback),
-`PROVIDER_JUDGE_PROMPT=codebook` (3-way judge, writes `certainty`). See [docs/04](docs/04-llm-classification.md).
+`PROVIDER_JUDGE_PROMPT=codebook` (3-way judge, writes `certainty`; prod value) or `codebook_v4` (same contract, prompt from
+`provider_codebook.py`, `judge_reason="[cb4] 17, 10: ..."`). See [docs/04](docs/04-llm-classification.md).
 
 ## Offline tooling (not part of runtime classification)
 
 - `glossary_builder/` and `glossary_builder_crypto_buyers/` — CLI tools for building glossaries from raw chat data (pipeline.py, candidates.py, fusion.py, etc.)
 - `run_*.py` scripts — batch processing, glossary building, evaluation
+- `tools/traffic_eval/`, `tools/buyer_eval/` — judge eval harnesses (real pipeline functions, cached stages, gold / hold-out sets live in git-ignored `impovements/`)
+- `tools/week_replay/` — `judge_replay.py` (re-run new judges on a prod week's stored extractor output, no DB writes), `replay.py` + `setup_tables.py` + `compare.py` (replay a CSV into the webhook with `TABLE_PREFIX=wk*_`)
 - `build_provider_rag.py` — builds a separate provider RAG index (`PSP_providers_glossary_builder/data/rag/chroma`); not connected at runtime

@@ -278,13 +278,67 @@ def _run_gate_v5(
         return "CERTAIN", None
 
 
+def buyer_judge_prompt() -> str:
+    """BUYER_JUDGE_PROMPT: ``legacy`` (default, the prompt picked by BUYER_PROMPT_VERSION) | ``codebook_v1`` (generated from buyer_codebook.RULES).
+
+    Rollback = unset the variable. The extractor prompt (BUYER_PROMPT_VERSION) is not affected.
+    """
+    value = (os.getenv("BUYER_JUDGE_PROMPT") or "legacy").strip().lower()
+    return value if value in ("legacy", "codebook_v1") else "legacy"
+
+
+def _run_judge_codebook(decision: LeadDecision, llm: LLMClient) -> tuple[str, str, str | None]:
+    """Judge generated from glossary_builder/buyer_codebook.py. Same return shape as _run_judge.
+
+    judge_reason is stored as "[bb1] B23, B1: reason" (ids of the deciding rules, the first one is decisive).
+    """
+    from . import buyer_codebook as bc
+
+    user_prompt = bc.USER_TEMPLATE.format(
+        message_id=decision.message_id or "?",
+        username=decision.username or "anon",
+        timestamp=decision.timestamp or "?",
+        text=(decision.text or "").replace("\n", " ").strip()[:500],
+        lead_type=decision.lead_type,
+        intent=decision.intent,
+        interest_level=decision.interest_level,
+        vertical=decision.vertical,
+        geo=decision.geo,
+        methods=decision.payment_methods_mentioned,
+        evidence_quote=(decision.evidence_quote or "")[:200],
+        rationale=(decision.rationale or "")[:200],
+    )
+    try:
+        llm.set_stage("lead_judge")
+        data, _ = llm.complete_json(bc.render_judge_system(), user_prompt, max_tokens=300)
+        verdict = str(data.get("verdict", "")).strip().upper()
+        raw_rules = data.get("rules")
+        rules = [str(x) for x in raw_rules] if isinstance(raw_rules, list) else []
+        reason = bc.format_reason(rules, str(data.get("reason", "")).strip())
+        raw_unc = data.get("uncertainty_reason")
+        uncertainty_reason = (
+            str(raw_unc).strip() if isinstance(raw_unc, str) and raw_unc.strip() in _VALID_UNCERTAINTY_REASONS else None
+        )
+        if verdict not in ("REAL_LEAD", "MISTAKE"):
+            verdict = "REVIEW"
+    except Exception as exc:  # noqa: BLE001
+        verdict = "REVIEW"
+        reason = f"judge call failed: {exc}"
+        uncertainty_reason = None
+    return verdict, reason, uncertainty_reason
+
+
 def _run_judge(decision: LeadDecision, llm: LLMClient, judge_system: str) -> tuple[str, str, str | None]:
     """Call the judge LLM for a single lead decision.
 
     Returns a (verdict, judge_reason, uncertainty_reason) tuple.
     verdict is one of "REAL_LEAD", "MISTAKE", or "REVIEW".
     uncertainty_reason is a category ID string or None.
+
+    With BUYER_JUDGE_PROMPT=codebook_v1 the prompt comes from buyer_codebook and ``judge_system`` is ignored.
     """
+    if buyer_judge_prompt() == "codebook_v1":
+        return _run_judge_codebook(decision, llm)
     user_prompt = _JUDGE_USER_TEMPLATE.format(
         message_id=decision.message_id or "?",
         username=decision.username or "anon",
