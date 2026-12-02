@@ -51,6 +51,7 @@ from .traffic_prompt import (
     _TRAFFIC_SYSTEM_TEMPLATE,
     _TRAFFIC_JUDGE_SYSTEM,
 )
+from . import traffic_codebook as _tcb
 from .traffic_gate_prompt import TRAFFIC_GATE_SYSTEM, TRAFFIC_GATE_USER_TEMPLATE
 from .traffic_merchant_prompt import TRAFFIC_MERCHANT_SYSTEM, TRAFFIC_MERCHANT_USER_TEMPLATE
 
@@ -466,6 +467,55 @@ def _run_judge(text: str, username: Optional[str], extractor_result: dict,
     )
 
 
+_CODEBOOK_V1_SYSTEM = _tcb.render_judge_system()   # built once at import from traffic_codebook.RULES
+_CB_VERDICT_MAP = {"SELLER": "TRAFFIC_PROVIDER", "BUYER": "TRAFFIC_LEAD", "NOT_LEAD": "MISTAKE", "UNCERTAIN": "UNCERTAIN"}
+_CB_ROLE_TO_VERDICT = {"seller": "TRAFFIC_PROVIDER", "buyer": "TRAFFIC_LEAD"}
+
+
+def _run_judge_codebook(text: str, username: Optional[str], extractor_result: dict,
+                        cfg: TrafficExtractionConfig) -> dict:
+    """Codebook judge (TRAFFIC_JUDGE_PROMPT=codebook_v1): SELLER / BUYER / UNCERTAIN / NOT_LEAD + rule ids.
+
+    Returns the legacy shape {"verdict": TRAFFIC_PROVIDER | TRAFFIC_LEAD | MISTAKE | UNCERTAIN, "judge_reason": "[tb1] T4, T1: ..."}
+    plus "_role" and "_uncertainty_reason" for UNCERTAIN, or {"_error": ...}. Never raises.
+    """
+    def _join(v) -> str:
+        return ", ".join(str(x) for x in v) if isinstance(v, (list, tuple)) else str(v or "")
+
+    user = _tcb.USER_TEMPLATE.format(
+        username=username or "unknown",
+        text=(text or "").replace("\n", " ").strip()[:1500],
+        lead_type=extractor_result.get("lead_type"),
+        confidence=extractor_result.get("confidence"),
+        vertical=_join(extractor_result.get("vertical")),
+        traffic_source=_join(extractor_result.get("traffic_source")),
+        geo=_join(extractor_result.get("geo")),
+        evidence_quote=extractor_result.get("evidence_quote"),
+        rationale=extractor_result.get("rationale"),
+    )
+    data: dict = {"_error": "not called"}
+    anthropic_model = cfg.judge_anthropic_model()
+    if anthropic_model:
+        data = _call_llm_anthropic(system=_CODEBOOK_V1_SYSTEM, user=user, max_tokens=400, model=anthropic_model)
+    if data.get("_error"):
+        data = _call_llm(system=_CODEBOOK_V1_SYSTEM, user=user, max_tokens=400, model=cfg.judge_model())
+    if data.get("_error"):
+        return data
+    answer = str(data.get("verdict", "")).strip().upper()
+    if answer not in _CB_VERDICT_MAP:
+        return {"_error": f"unknown codebook verdict {answer!r}"}
+    rules = data.get("rules")
+    if isinstance(rules, str):
+        rules = [x for x in rules.replace(";", ",").split(",")]
+    uncertainty = str(data.get("uncertainty_reason") or "").strip().lower()
+    return {
+        "verdict": _CB_VERDICT_MAP[answer],
+        "judge_reason": _tcb.format_reason(rules if isinstance(rules, list) else None, data.get("reason")),
+        "_role": str(data.get("role") or "").strip().lower(),
+        "_uncertainty_reason": uncertainty if uncertainty in _tcb.UNCERTAINTY_REASONS else "other",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Verdict alignment check
 # ---------------------------------------------------------------------------
@@ -474,6 +524,9 @@ _LEAD_TYPE_TO_VERDICT = {
     "traffic_provider": "TRAFFIC_PROVIDER",
     "seeking_traffic":  "TRAFFIC_LEAD",
 }
+
+
+_VERDICT_TO_LEAD_TYPE = {v: k for k, v in _LEAD_TYPE_TO_VERDICT.items()}
 
 
 def _verdict_matches(lead_type: Optional[str], verdict: Optional[str]) -> bool:
@@ -518,8 +571,8 @@ def _gate_reason_text(model: str, gate: dict) -> str:
 
 
 def _apply_gate_to_lead(decision: TrafficDecision, text: str, username: Optional[str],
-                        cfg: TrafficExtractionConfig) -> None:
-    """Extractor and judge agree: mark the lead CERTAIN or UNCERTAIN."""
+                        cfg: TrafficExtractionConfig) -> dict:
+    """Extractor and judge agree: mark the lead CERTAIN or UNCERTAIN. Returns the raw gate answer."""
     model = cfg.gate_model()
     gate = _call_gate(text, username, model)
     if gate.get("_error"):
@@ -528,7 +581,7 @@ def _apply_gate_to_lead(decision: TrafficDecision, text: str, username: Optional
         decision.certainty = "UNCERTAIN"
         decision.gate_uncertainty_reason = "gate_api_error"
         decision.gate_reason = f"[gate {model} error] {gate['_error']}"[:500]
-        return
+        return gate
     decision.gate_reason = _gate_reason_text(model, gate)
     if gate["label"] == "lead":
         decision.certainty = "CERTAIN"
@@ -540,6 +593,7 @@ def _apply_gate_to_lead(decision: TrafficDecision, text: str, username: Optional
             reason if reason in _GATE_REASONS
             else "gate_not_lead" if gate["label"] == "not_lead" else "other"
         )
+    return gate
 
 
 def _resolve_mismatch(decision: TrafficDecision, text: str, username: Optional[str],
@@ -735,6 +789,49 @@ def classify_traffic_message(
 
     # ── Stage 6: Judge ────────────────────────────────────────────────────────
     gate_on = cfg.gate_enabled()
+    if cfg.judge_enabled and cfg.judge_prompt() == "codebook_v1":
+        # The codebook judge owns the final call: NOT_LEAD is final (strict on junk, the resolver never revives it),
+        # the side comes from the judge (media buying is not a side), UNCERTAIN keeps the lead for the operator.
+        judge = _run_judge_codebook(text, username, ext, cfg)
+        if judge.get("_error"):
+            logger.warning("traffic_classifier: codebook judge error message_id=%s: %s", message_id, judge["_error"])
+            decision.verdict = _lead_type_to_verdict(decision.lead_type)
+            decision.judge_reason = "[judge_error: using extractor result]"
+            decision.certainty = "UNCERTAIN"
+            decision.gate_uncertainty_reason = "gate_api_error"
+            return _done("judge_error")
+        decision.judge_reason = judge.get("judge_reason")
+        verdict = judge["verdict"]
+        role_verdict = _CB_ROLE_TO_VERDICT.get(judge.get("_role", ""))
+        if verdict == "MISTAKE":
+            decision.is_lead = False
+            decision.verdict = "MISTAKE"
+            return _done("judge_not_lead")
+        if verdict == "UNCERTAIN":
+            decision.verdict = role_verdict or _lead_type_to_verdict(decision.lead_type)
+            decision.certainty = "UNCERTAIN"
+            decision.gate_uncertainty_reason = judge.get("_uncertainty_reason") or "other"
+            if role_verdict:
+                decision.lead_type = _VERDICT_TO_LEAD_TYPE[role_verdict]
+            return _done("judge_uncertain")
+        decision.verdict = verdict
+        ext_side = decision.lead_type                          # the extractor's side, before the judge overwrites it
+        judge_side = _VERDICT_TO_LEAD_TYPE[verdict]
+        decision.lead_type = judge_side                        # the stored side is the judge's
+        gate_side = None
+        if gate_on:
+            gate = _apply_gate_to_lead(decision, text, username, cfg)
+            if not gate.get("_error"):
+                gate_side = _ROLE_TO_LEAD_TYPE.get(gate.get("role"))
+        # Side disagreement with the extractor / gate is only annotated, it does not change certainty: on gold_v2 the
+        # judge was right in 29 of 31 such cases (extractor and gate misread the side), so a vote would cost far more
+        # correct leads than it saves. The annotation stays visible to the operator.
+        mismatch = (ext_side in _ROLE_TO_LEAD_TYPE.values() and ext_side != judge_side)             or (gate_side is not None and gate_side != judge_side)
+        if mismatch:
+            decision.gate_reason = (f"[side differs: extractor={ext_side}, judge={judge_side}, gate={gate_side}] "
+                                    + (decision.gate_reason or ""))[:500]
+        return _done("ok")
+
     if cfg.judge_enabled:
         judge = _run_judge(text, username, ext, llm, cfg)
         if judge.get("_error"):
@@ -830,6 +927,12 @@ def describe_traffic_config(cfg: TrafficExtractionConfig) -> list[tuple[str, str
                                    "TRAFFIC_EXTRACTOR_ANTHROPIC_MODEL not set)"))
 
     lines.append(("Judge", f"{cfg.judge_enabled} | model: {_openrouter('TRAFFIC_JUDGE_MODEL')}"))
+    if cfg.judge_prompt() == "codebook_v1":
+        jm = cfg.judge_anthropic_model()
+        lines.append(("Judge prompt", f"CODEBOOK v{_tcb.CODEBOOK_VERSION} (TRAFFIC_JUDGE_PROMPT) - judge_reason '[tb{_tcb.CODEBOOK_VERSION}] rules: reason'; "
+                                      + (f"model: {_anthropic(jm)}" if jm else "model: TRAFFIC_JUDGE_MODEL")))
+    else:
+        lines.append(("Judge prompt", "legacy (TRAFFIC_JUDGE_PROMPT not set)"))
 
     if cfg.gate_enabled():
         lines.append(("Certainty gate", "ON (TRAFFIC_GATE_ENABLED)"))

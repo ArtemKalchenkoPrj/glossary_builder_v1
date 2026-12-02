@@ -52,6 +52,7 @@ from .provider_decision import (
     ProviderExtractionConfig,
     _build_provider_decision,
 )
+from . import provider_codebook as _cb
 from .provider_judge_codebook import (
     PROVIDER_JUDGE_CODEBOOK_SYSTEM,
     PROVIDER_JUDGE_CODEBOOK_USER_TEMPLATE,
@@ -380,6 +381,8 @@ def _run_provider_judge(
     return verdict, reason
 
 
+_CODEBOOK_V4_SYSTEM = _cb.render_judge_system()   # built once at import from provider_codebook.RULES
+
 _CODEBOOK_VERDICTS = {
     # judge answer -> (verdict stored in DB, certainty, gate_uncertainty_reason)
     "LEAD":      ("REAL_PROVIDER", "CERTAIN",   None),
@@ -391,14 +394,19 @@ _CODEBOOK_VERDICTS = {
 def _run_provider_judge_codebook(
     decision: ProviderDecision,
     llm: LLMClient,
+    version: str = "codebook",
 ) -> tuple[str, str, str | None, str | None]:
-    """Codebook judge (PROVIDER_JUDGE_PROMPT=codebook): LEAD / UNCERTAIN / NOT_LEAD.
+    """Codebook judge (PROVIDER_JUDGE_PROMPT=codebook | codebook_v4): LEAD / UNCERTAIN / NOT_LEAD.
 
     Returns (verdict, reason, certainty, gate_uncertainty_reason) with the same contract as the
     buyer / traffic verticals: an UNCERTAIN lead is stored as a lead with certainty=UNCERTAIN so the
     operator decides. Any judge failure is fail-safe: stored as UNCERTAIN / gate_api_error, not lost.
+
+    version="codebook_v4": the prompt is generated from provider_codebook.RULES, the judge also returns the ids of the
+    rules it applied and judge_reason is stored as "[cb4] 17, 10: reason".
     """
-    user = PROVIDER_JUDGE_CODEBOOK_USER_TEMPLATE.format(
+    v4 = version == "codebook_v4"
+    user = (_cb.USER_TEMPLATE if v4 else PROVIDER_JUDGE_CODEBOOK_USER_TEMPLATE).format(
         username=decision.username or "anon",
         text=(decision.text or "").replace("\n", " ").strip()[:500],
         confidence=f"{decision.confidence:.2f}",
@@ -411,7 +419,8 @@ def _run_provider_judge_codebook(
     )
     try:
         llm.set_stage("provider_judge")
-        data, _ = llm.complete_json(PROVIDER_JUDGE_CODEBOOK_SYSTEM, user, max_tokens=200)
+        system = _CODEBOOK_V4_SYSTEM if v4 else PROVIDER_JUDGE_CODEBOOK_SYSTEM
+        data, _ = llm.complete_json(system, user, max_tokens=300 if v4 else 200)
         if not isinstance(data, dict):
             raise ValueError(f"judge returned {type(data).__name__}, expected an object")
         answer = str(data.get("verdict", "")).strip().upper()
@@ -419,6 +428,11 @@ def _run_provider_judge_codebook(
         if answer not in _CODEBOOK_VERDICTS:
             raise ValueError(f"unknown judge verdict {answer!r}")
         verdict, certainty, gate_reason = _CODEBOOK_VERDICTS[answer]
+        if v4:
+            rules = data.get("rules")
+            if isinstance(rules, str):
+                rules = [x for x in rules.replace(";", ",").split(",")]
+            reason = _cb.format_judge_reason(rules if isinstance(rules, list) else None, reason)
         return verdict, reason, certainty, gate_reason
     except Exception as exc:  # noqa: BLE001
         logger.warning("[provider] codebook judge failed (%s) - stored as UNCERTAIN/gate_api_error", exc)
@@ -715,8 +729,9 @@ def classify_provider_message(
     if cfg.judge_enabled:
         # The judge may run on its own model via a dedicated client. Never mutate
         # the shared ``llm.model`` here: it is shared by all threads and stages.
-        if cfg.judge_prompt == "codebook":
-            verdict, judge_reason, certainty, gate_reason = _run_provider_judge_codebook(decision, judge_llm or llm)
+        if cfg.judge_prompt in ("codebook", "codebook_v4"):
+            verdict, judge_reason, certainty, gate_reason = _run_provider_judge_codebook(
+                decision, judge_llm or llm, version=cfg.judge_prompt)
             decision.certainty = certainty
             decision.gate_uncertainty_reason = gate_reason
         else:

@@ -144,6 +144,18 @@ class TrafficExtractionConfig:
     def judge_model(self) -> Optional[str]:
         return os.environ.get("TRAFFIC_JUDGE_MODEL")
 
+    # TRAFFIC_JUDGE_PROMPT — legacy (default) | codebook_v1 (judge generated from traffic_codebook.RULES;
+    #                        judge_reason is stored as "[tb1] T4, T1: reason"; rollback = unset the variable)
+    # TRAFFIC_JUDGE_ANTHROPIC_MODEL — optional Anthropic model for the codebook judge (e.g. claude-haiku-5-5);
+    #                        falls back to TRAFFIC_JUDGE_MODEL on OpenRouter if the call fails
+
+    def judge_prompt(self) -> str:
+        value = (os.environ.get("TRAFFIC_JUDGE_PROMPT") or "legacy").strip().lower()
+        return value if value in ("legacy", "codebook_v1") else "legacy"
+
+    def judge_anthropic_model(self) -> Optional[str]:
+        return os.environ.get("TRAFFIC_JUDGE_ANTHROPIC_MODEL") or None
+
     # ── Certainty gate (Anthropic models, read from ENV at runtime) ───────────
     # TRAFFIC_GATE_ENABLED        — "1"/"true" turns the gate on (default: off)
     # TRAFFIC_GATE_MODEL          — checks confirmed leads   (default: claude-haiku-5-5)

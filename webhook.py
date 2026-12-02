@@ -452,6 +452,8 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(f"No judge for BUYER_PROMPT_VERSION={buyer_prompt_version!r}, available: {list(JUDGE_PROMPTS_BY_VERSION)}")
     _state.judge_system = JUDGE_PROMPTS_BY_VERSION[buyer_prompt_version]
     logger.info("[startup] judge_version=%s (len=%d)", buyer_prompt_version, len(_state.judge_system))
+    from glossary_builder.single_classifier import buyer_judge_prompt
+    logger.info("[startup] BUYER_JUDGE_PROMPT=%s (legacy = prompt above; codebook_v1 = glossary_builder/buyer_codebook.py)", buyer_judge_prompt())
 
     # ── Buyer stage1 + certainty gate (Anthropic haiku) ──────────────────
     buyer_stage1_model = os.getenv("BUYER_STAGE1_MODEL", "claude-haiku-5-5")
@@ -507,8 +509,8 @@ async def lifespan(app: FastAPI):
         logger.warning("[startup] provider LLM: fallback to main LLMClient")
 
     judge_prompt = (os.environ.get("PROVIDER_JUDGE_PROMPT") or "legacy").strip().lower()
-    if judge_prompt not in ("legacy", "codebook"):
-        logger.warning("[startup] PROVIDER_JUDGE_PROMPT=%r is not legacy|codebook - using legacy", judge_prompt)
+    if judge_prompt not in ("legacy", "codebook", "codebook_v4"):
+        logger.warning("[startup] PROVIDER_JUDGE_PROMPT=%r is not legacy|codebook|codebook_v4 - using legacy", judge_prompt)
         judge_prompt = "legacy"
     _state.provider_cfg = ProviderExtractionConfig(
         pre_filter_db_path=provider_db_path,

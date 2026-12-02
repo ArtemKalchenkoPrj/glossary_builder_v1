@@ -98,6 +98,7 @@ Traffic, Crypto Cards, Casino и IBAN вызывают OpenRouter напряму
 - [glossary_builder/lead_prompt_versions.py](../glossary_builder/lead_prompt_versions.py) — версии lead-промпта
 - [glossary_builder/rag.py](../glossary_builder/rag.py) — RAG few-shot
 - [glossary_builder/cli.py](../glossary_builder/cli.py) — `JUDGE_PROMPTS_BY_VERSION`
+- [glossary_builder/buyer_codebook.py](../glossary_builder/buyer_codebook.py) — кодбук судьи (правила B1–B26, gate G1–G6), см. «Judge `codebook_v1`» ниже
 - [merchant_classifier.py](../merchant_classifier.py), [buyer_anti_filter.py](../buyer_anti_filter.py)
 
 `FusionExtractor` ([glossary_builder/fusion.py](../glossary_builder/fusion.py)) в runtime не используется:
@@ -133,7 +134,7 @@ judge — `v1, v2, bp-v1, bp-v3, bp-v4`.
    `is_lead=False`, `rationale="[rejected by stage1 micro-LLM]"`. Здесь **нет fail-open**: исключение не ловится в
    `classify_single_message`, и тогда buyer-результата для этого сообщения нет (webhook собирает пайплайны через
    `return_exceptions=True`, поэтому остальные пайплайны не страдают, но buyer-запись и каскад пропускаются).
-6. **Judge** (`_run_judge`, `max_tokens=250`) — получает claim extractor'а и текст (обрезан до 500 символов).
+6. **Judge** (`_run_judge`, `max_tokens=250`; при `BUYER_JUDGE_PROMPT=codebook_v1` промпт из кодбука, см. ниже) — получает claim extractor'а и текст (обрезан до 500 символов).
    Если задан `JUDGE_MODEL`, judge идёт на отдельном клиенте, который не затрагивает модель extractor'а;
    иначе используется клиент extractor'а. Выдаёт:
    - `verdict`: `REAL_LEAD` / `MISTAKE`; любое другое значение или ошибка вызова → `REVIEW`
@@ -164,6 +165,32 @@ judge — `v1, v2, bp-v1, bp-v3, bp-v4`.
 - `evidence_quote`, `rationale`
 
 **Judge-промпт:** `JUDGE_PROMPTS_BY_VERSION[BUYER_PROMPT_VERSION]` в [glossary_builder/cli.py:788](../glossary_builder/cli.py#L788).
+
+**Judge `codebook_v1`** (опционально, `BUYER_JUDGE_PROMPT=codebook_v1`, по умолчанию `legacy`; любое другое значение → `legacy`;
+откат: убрать переменную; extractor и `BUYER_PROMPT_VERSION` не затрагиваются). Промпт генерируется из
+[buyer_codebook.py](../glossary_builder/buyer_codebook.py) (`RULES`; CLI `python -m glossary_builder.buyer_codebook prompt|gate|csv|md`),
+функция `_run_judge_codebook()` в [single_classifier.py](../glossary_builder/single_classifier.py); при этом флаге `judge_system` из
+`JUDGE_PROMPTS_BY_VERSION` игнорируется. Режим пишется в стартовый лог webhook.
+- Ответ: `verdict` (`REAL_LEAD` / `MISTAKE`), `reason`, `uncertainty_reason` (те же 9 категорий, имена не менялись), `rules[]` (решающие id,
+  первый главный). `judge_reason` хранится как `[bb1] B23, B1: reason`. Схема БД и потребители не меняются.
+- Версия 0 кодбука — перенос `bp-v4` без изменений (B1–B20). Версия 1 — решения Антона по неделе W48: B21 (мерчант со своим объёмом ищет
+  провайдеров — лид), B22 (провайдер ищет мерчантов/объём — не покупатель), B23 (короткий прямой запрос PSP — лид), B24 (нет ни предмета, ни
+  стороны — не лид), B25 (граница с трафиком: «решение на гео», Intent, UPI, квази — платёжные термины), B26 (бизнес-кошельки, «залив с гарантом»,
+  карж — не лид). Сняты B18 («MB» в платёжных чатах = media buyer) и B20 (судья не получает контекст группы). Добавлен явный приоритет:
+  правила «всегда MISTAKE» проверяются раньше правил «всегда REAL_LEAD». Конфликты и их решения — `KNOWN_CONFLICTS`.
+- Gate не меняется: работает прежний `_GATE_V5_SYSTEM`. Правила G1–G5 в кодбуке — его перенос, G6 (П8 Антона про UNCERTAIN) добавлен, но не
+  подключён: на регрессии он помечал больше настоящих лидов и не ловил больше мусора ([tools/buyer_eval/gate_regression.py](../tools/buyer_eval/gate_regression.py)).
+- Eval:
+  - [tools/buyer_eval/judge_parity.py](../tools/buyer_eval/judge_parity.py) — боевой `eval_pipeline.py` на подвыборке старого датасета, оба
+    судьи на одном выходе extractor'а. Паритет v0 с `bp-v4` — 90–93% вердиктов (судья чувствителен к любой переформулировке; повторный вызов
+    одного промпта даёт 0 расхождений). На hold-out 200 строк (разметка по кодбуку двумя Haiku + ревью спорных): F1 87.3% → 90.8%.
+  - [tools/week_replay/judge_replay.py](../tools/week_replay/judge_replay.py) — прогон только судей по прод-неделе: берёт выходы extractor'а,
+    которые прод записал в `classified_messages_dirty`, и вызывает новых судей (buyer `codebook_v1`, provider `codebook_v4`, traffic
+    `codebook_v1`), в БД не пишет. Неделя 23–27.11 (1 022 решения, около $2) против ручной разметки Антона (204 строки, приоритет у его документа):
+    buyer верно 34 из 40 против 25 у прода (исправил 13, сломал 4), provider 40 из 50 против 16 (32 / 8), traffic 88 из 110 против 81 (17 / 10).
+    По всей неделе новый судья снимает 42 из 118 прод-лидов buyer (11 уникальных текстов), 99 из 294 provider и 44 из 431 traffic.
+    Строки `crypto_buyer` в сравнение не входят: их `REAL_LEAD` ставит каскад, а не судья buyer. Прод хранит только лиды provider и traffic,
+    поэтому видно, что новые судьи отсекают, но не кого они бы спасли.
 
 ---
 
@@ -197,7 +224,10 @@ judge — `v1, v2, bp-v1, bp-v3, bp-v4`.
 - `evidence_quote`, `rationale`
 
 **Judge** (`cfg.judge_enabled=True`, запускается только при `is_provider=True`). Два режима, выбор через
-`PROVIDER_JUDGE_PROMPT` (`legacy` по умолчанию, `codebook`; любое другое значение → warning и `legacy`).
+`PROVIDER_JUDGE_PROMPT` (`legacy` по умолчанию, `codebook`, `codebook_v4`; любое другое значение → warning и `legacy`).
+`codebook_v4` — тот же контракт, что у `codebook` (таблица ниже), но промпт генерируется из
+[provider_codebook.py](../PSP_providers_glossary_builder/provider_codebook.py) (`RULES`), судья возвращает id решающих правил, и
+`judge_reason` хранится как `[cb4] 17, 10: reason`. На проде (2026-12-02) стоит `codebook`.
 
 *legacy* — `_run_provider_judge()`, промпт `_PROVIDER_JUDGE_SYSTEM`, `max_tokens=200`:
 - `verdict`: `REAL_PROVIDER` / `MISTAKE`. Любое другое значение в ответе **превращается в `REAL_PROVIDER`**;
@@ -276,6 +306,24 @@ TRAFFIC_LEAD / MISTAKE, `judge_reason`.
 - Промпт: `_TRAFFIC_JUDGE_SYSTEM`, `max_tokens=200`. Judge видит текст, автора и `is_lead` / `lead_type` / `rationale` extractor'а
 - Модель: `TRAFFIC_JUDGE_MODEL`
 - Ошибка judge → verdict берётся из `lead_type` extractor'а (`judge_reason="[judge_error: using extractor result]"`). `REVIEW` в traffic нет.
+
+**Judge `codebook_v1`** (опционально, `TRAFFIC_JUDGE_PROMPT=codebook_v1`, по умолчанию `legacy`; любое другое значение → `legacy`;
+откат: убрать переменную). Промпт и список правил генерируются из единого источника
+[traffic_codebook.py](../Traffic_glossary_builder/traffic_codebook.py) (`RULES`, 24 правила T1–T24; CLI
+`python -m Traffic_glossary_builder.traffic_codebook prompt|extractor|csv|md`). Функция `_run_judge_codebook()` в
+[traffic_classifier.py](../Traffic_glossary_builder/traffic_classifier.py).
+- Ответ судьи: `SELLER` / `BUYER` / `UNCERTAIN` / `NOT_LEAD`, `role`, `uncertainty_reason`, `rules[]` (только решающие id), `reason`.
+  `judge_reason` хранится как `[tb1] T4, T1: reason`.
+- Семантика: `NOT_LEAD` → `MISTAKE`, финальный (resolver его не оживляет). Сторона берётся у судьи. `UNCERTAIN` → лид остаётся с
+  `certainty=UNCERTAIN` и `gate_uncertainty_reason`. `SELLER`/`BUYER` → дальше работает gate как раньше.
+- Модель: `TRAFFIC_JUDGE_ANTHROPIC_MODEL` (опционально, при сбое → `TRAFFIC_JUDGE_MODEL` через OpenRouter), `max_tokens=400`.
+- Ключевые правила (решения Антона от 28.11): T1 медиабаинг — профессия, а не сторона; T3 фильтр вертикали (iGaming и forex, nutra/e-com/B2B/фриланс — не лид);
+  T10 клоакинг и инфраструктура, T11 базы данных — не лиды; T17 голый бренд или «ищем партнёров, гемблинг» без объекта — не лид;
+  T21 смесь трафика с аккаунтами/базами/платежами → `UNCERTAIN`.
+- Eval: [tools/traffic_eval/run_eval.py](../tools/traffic_eval/run_eval.py) — вызывает боевую функцию, кэширует Stage1/extractor/gate по тексту,
+  сравнивает варианты судьи. Эталон `gold_v2` (260 строк) лежит в `impovements/` (в git не входит).
+- Результат на `gold_v2` (260 строк): совпало с эталоном 227 против 196 у `legacy`; мусор прошёл как CERTAIN 5 против 24;
+  потеряно настоящих лидов 12 против 8. Остаются ошибки стороны на случаях из П4 Антона и жёсткий T11 на «#selling … traffic».
 
 **Verdict alignment check:** `lead_type` extractor'а должен соответствовать verdict judge'а
 (`traffic_provider` ↔ `TRAFFIC_PROVIDER`, `seeking_traffic` ↔ `TRAFFIC_LEAD`). При расхождении (в том числе когда judge вернул `MISTAKE`):
@@ -439,6 +487,7 @@ GLOSSARY_CONCURRENCY=4          # параллелизм offline-инструм�
 
 # Buyer pipeline
 BUYER_PROMPT_VERSION=bp-v4      # версия lead- и judge-промпта
+BUYER_JUDGE_PROMPT=legacy       # legacy | codebook_v1 (судья из buyer_codebook.py; extractor не меняется)
 BUYER_EXTRACTOR_MODEL=          # модель extractor'а; если пусто — GLOSSARY_MODEL / дефолт LLMClient
 BUYER_STAGE1_ENABLED=true       # Haiku Stage1 (Anthropic)
 BUYER_STAGE1_MODEL=claude-haiku-5-5
@@ -457,7 +506,7 @@ PROVIDER_JUDGE_MODEL=                         # Judge (если пусто — �
 PROVIDER_STAGE1_ANTHROPIC_MODEL=              # Haiku-цепочка по этапам (нужен ANTHROPIC_API_KEY)
 PROVIDER_EXTRACTOR_ANTHROPIC_MODEL=
 PROVIDER_JUDGE_ANTHROPIC_MODEL=
-PROVIDER_JUDGE_PROMPT=legacy                  # legacy | codebook
+PROVIDER_JUDGE_PROMPT=legacy                  # legacy | codebook | codebook_v4 (судья из provider_codebook.py)
 
 # Traffic pipeline (все модели, если пусто: GLOSSARY_MODEL -> openai/gpt-4.1-nano)
 TRAFFIC_OPENROUTER_API_KEY=sk-or-...
@@ -465,6 +514,8 @@ TRAFFIC_STAGE1_MODEL=
 TRAFFIC_EXTRACTOR_MODEL=
 TRAFFIC_EXTRACTOR_ANTHROPIC_MODEL=            # Haiku-extractor через Anthropic; при сбое -> TRAFFIC_EXTRACTOR_MODEL
 TRAFFIC_JUDGE_MODEL=
+TRAFFIC_JUDGE_PROMPT=legacy                   # legacy | codebook_v1 (судья из traffic_codebook.py)
+TRAFFIC_JUDGE_ANTHROPIC_MODEL=                # опционально для codebook_v1 (нужен ANTHROPIC_API_KEY)
 TRAFFIC_TYPE_MODE=off                         # off | shadow | enforce (БД/инфра не лиды), см. раздел Traffic
 TRAFFIC_GATE_ENABLED=                         # certainty gate (off по умолчанию)
 TRAFFIC_GATE_MODEL=claude-haiku-5-5
